@@ -1,0 +1,43 @@
+"""End-to-end browser test + screenshot capture (Playwright). Run: python3 tests/ui_test.py  (server auto-started on :8098)"""
+import subprocess, time, os, sys
+from playwright.sync_api import sync_playwright
+os.environ["DB_PATH"]="/tmp/ui_test.db"
+if os.path.exists("/tmp/ui_test.db"): os.remove("/tmp/ui_test.db")
+srv=subprocess.Popen(["./attendance","8098"],stdout=subprocess.DEVNULL); time.sleep(1)
+U="http://localhost:8098/"; S="docs/screenshots/"; res=[]; errs=[]
+def chk(name,cond): res.append(cond); print(("  PASS  " if cond else "  FAIL  ")+name)
+try:
+  with sync_playwright() as p:
+    b=p.chromium.launch(); pg=b.new_page(viewport={"width":1366,"height":820}); pg.on("pageerror",lambda e:errs.append(str(e))); pg.on("dialog",lambda d:d.accept())
+    pg.goto(U); pg.screenshot(path=S+"01_login.png")
+    pg.fill("#lu","admin"); pg.fill("#lp","wrong"); pg.click("text=Sign in"); pg.wait_for_timeout(400); chk("bad login shows error","Invalid" in pg.inner_text("#le"))
+    pg.fill("#lp","admin123"); pg.click("text=Sign in"); pg.wait_for_selector(".cards"); pg.wait_for_timeout(300)
+    chk("dashboard shows 8 students","8" in pg.inner_text(".cards")); chk("dashboard chart bars render",pg.locator(".brow").count()>=4); pg.screenshot(path=S+"02_dashboard.png")
+    pg.click("nav a[data-p=students]"); pg.wait_for_selector("#tb tbody tr"); chk("student table lists 8",pg.locator("#tb tbody tr").count()==8)
+    pg.fill("#q","usman"); chk("search filters rows",pg.locator("#tb tbody tr:visible").count()==1); pg.fill("#q","")
+    pg.select_option("#sf","5"); chk("semester filter works",pg.locator("#tb tbody tr:visible").count()==0); pg.select_option("#sf","")
+    pg.screenshot(path=S+"03_students.png")
+    pg.click("text=+ Add Student"); pg.fill("[name=name]","UI Test Student"); pg.fill("[name=email]","ui@test.com"); pg.fill("[name=dept]","CS"); pg.fill("[name=semester]","2"); pg.click("[data-o]"); pg.wait_for_timeout(600)
+    chk("add student via UI",pg.locator("#tb tbody tr").count()==9)
+    pg.click("text=+ Add Student"); pg.fill("[name=name]","Dup"); pg.fill("[name=email]","ui@test.com"); pg.fill("[name=dept]","CS"); pg.fill("[name=semester]","2"); pg.click("[data-o]"); pg.wait_for_timeout(500)
+    chk("duplicate shown as error in modal","Duplicate" in pg.inner_text(".md .err")); pg.click("[data-c]")
+    pg.click("text=Usman Tariq"); pg.wait_for_selector(".md .brow"); chk("student profile modal",pg.locator(".md .brow").count()>=1); pg.screenshot(path=S+"04_student_profile.png"); pg.click("[data-c]")
+    pg.locator("tr:has-text('UI Test Student') >> text=Delete").click(); pg.click("[data-o]"); pg.wait_for_timeout(600); chk("delete student via UI",pg.locator("#tb tbody tr").count()==8)
+    pg.click("nav a[data-p=courses]"); pg.wait_for_selector("#tb tbody tr"); pg.screenshot(path=S+"05_courses.png")
+    pg.click("nav a[data-p=schedule]"); pg.wait_for_selector(".slot"); pg.screenshot(path=S+"06_timetable.png")
+    pg.click("text=+ Schedule a class"); pg.select_option("[name=course_id]","2"); pg.select_option("[name=day]","Monday"); pg.fill("[name=start_time]","09:30"); pg.fill("[name=end_time]","10:00"); pg.fill("[name=room]","A-101"); pg.click("[data-o]"); pg.wait_for_timeout(500)
+    chk("conflict message shown in UI","conflict" in pg.inner_text(".md .err").lower()); pg.screenshot(path=S+"07_schedule_conflict.png"); pg.click("[data-c]")
+    pg.click("nav a[data-p=attendance]"); pg.wait_for_selector("#ac"); pg.click("text=Load class list"); pg.wait_for_selector("#sheet tbody tr"); chk("attendance sheet loads",pg.locator("#sheet tbody tr").count()>=4)
+    pg.locator("#sheet tbody tr").first.locator("button.a").click(); pg.click("text=Save attendance"); pg.wait_for_timeout(700); chk("saved status persisted after reload",pg.locator("#sheet tbody tr").first.locator("button.a.on").count()==1); pg.screenshot(path=S+"08_attendance.png")
+    pg.click("nav a[data-p=reports]"); pg.wait_for_selector("#rep tbody tr"); chk("report highlights low attendance",pg.locator("tr.low").count()>=1); pg.screenshot(path=S+"09_reports.png")
+    pg.click("text=Sign out"); pg.wait_for_selector("#lu")
+    pg.fill("#lu","sp25-bed-064"); pg.fill("#lp","pass1234"); pg.click("text=Sign in"); pg.wait_for_selector(".slot"); nav=pg.inner_text("nav")
+    chk("student sees only student menu","Students" not in nav.replace("My Students","") and "Dashboard" not in nav); pg.screenshot(path=S+"10_student_view.png")
+    pg.click("nav a[data-p=reports]"); pg.wait_for_selector("#rep tbody tr"); chk("student report only own rows","Member 1" in pg.inner_text("#rep") and "Ali Raza" not in pg.inner_text("#rep"))
+    pg.click("text=Sign out"); pg.wait_for_selector("#lu"); pg.fill("#lu","emp-001"); pg.fill("#lp","pass1234"); pg.click("text=Sign in"); pg.wait_for_selector("#tb tbody tr"); chk("teacher sees only own courses","MT201" not in pg.inner_text("#pg") and "CS101" in pg.inner_text("#pg"))
+    pg.click("nav a[data-p=schedule]"); pg.wait_for_selector(".slot"); chk("teacher sees own schedule only","MT201" not in pg.inner_text("#pg"))
+    m=b.new_page(viewport={"width":390,"height":780}); m.goto(U); m.fill("#lu","admin"); m.fill("#lp","admin123"); m.click("text=Sign in"); m.wait_for_selector(".cards"); m.screenshot(path=S+"11_mobile_responsive.png")
+    chk("no horizontal overflow on mobile",m.evaluate("document.documentElement.scrollWidth<=window.innerWidth+2"))
+    chk("no JavaScript errors",not errs); b.close()
+finally: srv.terminate(); os.path.exists("/tmp/ui_test.db") and os.remove("/tmp/ui_test.db")
+print("\nUI RESULT: %d passed, %d failed"%(sum(res),len(res)-sum(res))); print(errs); sys.exit(0 if all(res) else 1)
